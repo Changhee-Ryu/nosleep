@@ -43,8 +43,22 @@ struct NoSleepTests {
         #expect(PowerSettingsParser.batterySleepState(from: output) == .unknown)
     }
 
-    @Test func encodesFanRPMAsFPE2() {
-        #expect(FanToolService.encodeFPE2(rpm: 2_000) == "1f40")
-        #expect(FanToolService.encodeFPE2(rpm: 5_500) == "55f0")
+    @Test func findsOwnedCaffeinateAssertion() {
+        let output = """
+        Listed by owning process:
+           pid 49845(caffeinate): [0x0015] PreventUserIdleSystemSleep named: "caffeinate command-line tool"
+        """
+
+        #expect(WakeAssertionParser.hasIdleSleepAssertion(in: output, processID: 49_845))
+        #expect(!WakeAssertionParser.hasIdleSleepAssertion(in: output, processID: 123))
+    }
+
+    @Test func ignoresDisplayOnlyAssertion() {
+        let output = """
+        Listed by owning process:
+           pid 53890(caffeinate): [0x0002] PreventUserIdleDisplaySleep named: "caffeinate command-line tool"
+        """
+
+        #expect(!WakeAssertionParser.hasIdleSleepAssertion(in: output, processID: 53_890))
     }
 }

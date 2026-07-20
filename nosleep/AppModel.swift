@@ -1,4 +1,3 @@
-import AppKit
 import Combine
 import Foundation
 
@@ -9,9 +8,25 @@ enum BatterySleepState: Equatable {
 
     var title: String {
         switch self {
-        case .enabled: "허용됨"
-        case .disabled: "차단됨"
-        case .unknown: "확인 필요"
+        case .enabled: "잠자기 허용 중"
+        case .disabled: "잠자기 차단 적용됨"
+        case .unknown: "적용 상태 확인 실패"
+        }
+    }
+}
+
+enum IdleSleepState: Equatable {
+    case inactive
+    case checking
+    case active
+    case failed
+
+    var title: String {
+        switch self {
+        case .inactive: "잠자기 허용 중"
+        case .checking: "적용 여부 확인 중"
+        case .active: "차단 적용됨"
+        case .failed: "차단 적용 실패"
         }
     }
 }
@@ -19,60 +34,65 @@ enum BatterySleepState: Equatable {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var preventsIdleSleep = false
+    @Published var idleSleepState: IdleSleepState = .inactive
     @Published var batterySleepState: BatterySleepState = .unknown
     @Published var isChangingPowerSetting = false
     @Published var accessibilityGranted = ScreenLockService.isAuthorized
-    @Published var fanToolPath = FanToolService.detectedToolPath ?? ""
-    @Published var targetFanRPM = 2_400.0
-    @Published var fanCount = 0
-    @Published var fanStatus = "제어 도구를 찾지 못함"
-    @Published var isChangingFan = false
-    @Published var showsFanRiskConfirmation = false
     @Published var alertMessage: String?
 
     let architecture = SystemInfo.architecture
     private let wakeController = WakeController()
-    private let defaults = UserDefaults.standard
 
-    var hasFanTool: Bool {
-        FileManager.default.isExecutableFile(atPath: fanToolPath)
-    }
-
-    var isAppleSilicon: Bool { architecture == "arm64" }
-
-    var usesFixedFanMode: Bool {
-        hasFanTool && FanToolService(executablePath: fanToolPath).toolKind == .appleSiliconHelper
-    }
-
-    init() {
-        if let savedPath = defaults.string(forKey: "fanToolPath"),
-           FileManager.default.isExecutableFile(atPath: savedPath) {
-            fanToolPath = savedPath
-        }
+    var menuBarIconName: String {
+        idleSleepState == .active || batterySleepState == .disabled
+            ? "moon.fill"
+            : "moon.zzz"
     }
 
     func refresh() async {
-        do {
-            let output = try await PowerSettingsService.readSettings()
-            batterySleepState = PowerSettingsParser.batterySleepState(from: output)
-        } catch {
-            batterySleepState = .unknown
-        }
+        await refreshPowerSetting()
         accessibilityGranted = ScreenLockService.isAuthorized
-        await refreshFanStatus()
+        if wakeController.isRunning {
+            await verifyIdleSleepAssertion()
+        }
     }
 
     func setIdleSleepPrevention(_ enabled: Bool) {
+        if !enabled {
+            wakeController.stop()
+            preventsIdleSleep = false
+            idleSleepState = .inactive
+            return
+        }
+
         do {
-            if enabled {
-                try wakeController.start()
-            } else {
-                wakeController.stop()
-            }
-            preventsIdleSleep = wakeController.isRunning
+            try wakeController.start()
+            preventsIdleSleep = true
+            idleSleepState = .checking
+            Task { await verifyIdleSleepAssertion() }
         } catch {
             preventsIdleSleep = false
+            idleSleepState = .failed
             show(error)
+        }
+    }
+
+    func verifyIdleSleepAssertion() async {
+        guard wakeController.isRunning else {
+            preventsIdleSleep = false
+            idleSleepState = .inactive
+            return
+        }
+
+        let confirmed = await wakeController.hasActiveAssertion()
+        if confirmed {
+            preventsIdleSleep = true
+            idleSleepState = .active
+        } else {
+            wakeController.stop()
+            preventsIdleSleep = false
+            idleSleepState = .failed
+            alertMessage = "caffeinate는 실행됐지만 macOS의 유휴 잠자기 차단 assertion을 확인하지 못했습니다."
         }
     }
 
@@ -81,10 +101,22 @@ final class AppModel: ObservableObject {
         defer { isChangingPowerSetting = false }
         do {
             try await PowerSettingsService.setBatterySleepDisabled(disabled)
+            await refreshPowerSetting()
+            let expectedState: BatterySleepState = disabled ? .disabled : .enabled
+            if batterySleepState != expectedState {
+                alertMessage = "명령은 실행됐지만 macOS에서 변경된 잠자기 상태를 확인하지 못했습니다."
+            }
+        } catch {
+            show(error)
+        }
+    }
+
+    func refreshPowerSetting() async {
+        do {
             let output = try await PowerSettingsService.readSettings()
             batterySleepState = PowerSettingsParser.batterySleepState(from: output)
         } catch {
-            show(error)
+            batterySleepState = .unknown
         }
     }
 
@@ -103,96 +135,6 @@ final class AppModel: ObservableObject {
         } catch {
             show(error)
         }
-    }
-
-    func chooseFanTool() {
-        let panel = NSOpenPanel()
-        panel.title = "smc 실행 파일 선택"
-        panel.message = "호환되는 smc 명령줄 도구를 선택하세요."
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            guard FileManager.default.isExecutableFile(atPath: url.path) else {
-                alertMessage = "선택한 파일은 실행할 수 없습니다."
-                return
-            }
-            fanToolPath = url.path
-            defaults.set(url.path, forKey: "fanToolPath")
-            Task { await refreshFanStatus() }
-        }
-    }
-
-    func refreshFanStatus() async {
-        guard hasFanTool else {
-            fanCount = 0
-            fanStatus = isAppleSilicon
-                ? "Apple Silicon은 호환되는 외부 SMC 도구가 필요함"
-                : "호환되는 smc 명령줄 도구를 선택하세요"
-            return
-        }
-        do {
-            let service = FanToolService(executablePath: fanToolPath)
-            let snapshot = try await service.readSnapshot()
-            fanCount = snapshot.fanCount
-            fanStatus = snapshot.summary
-            storeBaselinesIfNeeded(snapshot.baselineKeys)
-        } catch {
-            fanCount = 0
-            fanStatus = "도구 확인 실패: \(error.localizedDescription)"
-        }
-    }
-
-    func applyFanMinimum() async {
-        guard hasFanTool else {
-            alertMessage = "먼저 호환되는 smc 실행 파일을 선택하세요."
-            return
-        }
-        isChangingFan = true
-        defer { isChangingFan = false }
-        do {
-            let service = FanToolService(executablePath: fanToolPath)
-            let snapshot = try await service.readSnapshot()
-            storeBaselinesIfNeeded(snapshot.baselineKeys)
-            try await service.setMinimumRPM(Int(targetFanRPM.rounded()), fanCount: max(snapshot.fanCount, 1))
-            await refreshFanStatus()
-        } catch {
-            show(error)
-        }
-    }
-
-    func restoreFanBaselines() async {
-        guard hasFanTool else {
-            alertMessage = "먼저 호환되는 smc 실행 파일을 선택하세요."
-            return
-        }
-        let service = FanToolService(executablePath: fanToolPath)
-        let baselines = loadBaselines()
-        guard service.toolKind == .appleSiliconHelper || !baselines.isEmpty else {
-            alertMessage = "저장된 원래 팬 설정이 없습니다. 먼저 상태를 새로고침하세요."
-            return
-        }
-        isChangingFan = true
-        defer { isChangingFan = false }
-        do {
-            if service.toolKind == .appleSiliconHelper {
-                try await service.restoreAutomatic(fanCount: max(fanCount, 1))
-            } else {
-                try await service.restoreMinimums(baselines)
-            }
-            await refreshFanStatus()
-        } catch {
-            show(error)
-        }
-    }
-
-    private func storeBaselinesIfNeeded(_ values: [String: String]) {
-        guard defaults.dictionary(forKey: "fanBaselineKeys") == nil, !values.isEmpty else { return }
-        defaults.set(values, forKey: "fanBaselineKeys")
-    }
-
-    private func loadBaselines() -> [String: String] {
-        defaults.dictionary(forKey: "fanBaselineKeys") as? [String: String] ?? [:]
     }
 
     private func show(_ error: Error) {
