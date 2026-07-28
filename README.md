@@ -4,7 +4,7 @@
   <img src="nosleep/Assets.xcassets/AppIcon.appiconset/AppIcon-256.png" width="128" alt="NoSleep 앱 아이콘">
 </p>
 
-NoSleep은 Mac App Store 또는 Amphetamine 같은 잠자기 방지 유틸리티를 설치하기 어려운 환경에서 사용할 수 있도록 만든 작은 macOS 메뉴 막대 앱입니다. Amphetamine 및 해당 개발사와 관련 없는 독립 프로젝트입니다.
+NoSleep은 별도의 잠자기 방지 유틸리티를 설치하기 어려운 환경에서 사용할 수 있도록 만든 작은 macOS 메뉴 막대 앱입니다.
 
 macOS에 기본으로 포함된 `caffeinate`와 `pmset` 명령을 간단한 화면으로 제어하고, 실제 적용 상태를 다시 확인합니다. 부가 기능으로 즉시 화면 잠금을 제공합니다.
 
@@ -19,11 +19,13 @@ macOS에 기본으로 포함된 `caffeinate`와 `pmset` 명령을 간단한 화�
 
 ## 다운로드 및 실행
 
-1. [GitHub Releases](https://github.com/Changhee-Ryu/nosleep/releases)에서 최신 `NoSleep-v1.0.0.zip`을 받습니다.
+1. [GitHub Releases](https://github.com/Changhee-Ryu/nosleep/releases)에서 최신 `NoSleep-v1.0.0-universal-unsigned.zip`을 받습니다.
 2. 압축을 풀고 `NoSleep.app`을 **응용 프로그램** 폴더로 옮깁니다.
-3. 최초 실행이 차단되면 Finder에서 앱을 Control-클릭한 뒤 **열기**를 선택합니다.
+3. `NoSleep.app`을 한 번 실행합니다.
+4. macOS가 실행을 차단하면 **시스템 설정 > 개인정보 보호 및 보안**을 열고, 보안 항목에서 **확인 없이 열기**를 선택합니다.
+5. 확인 창에서 **열기**를 선택합니다. 이후에는 일반적인 방법으로 실행할 수 있습니다.
 
-GitHub Release는 `Developer ID Application`으로 서명하고 Apple 공증을 완료한 ZIP을 게시하는 것을 기준으로 합니다. 서명하지 않은 로컬 빌드에는 macOS의 “확인되지 않은 개발자” 안내가 표시될 수 있습니다.
+GitHub Release는 Mac App Store용이 아닌 **무서명 직접 배포본**입니다. Apple의 개발자 서명과 공증을 거치지 않았으므로 최초 실행 시 macOS의 “확인되지 않은 개발자” 안내와 위의 수동 실행 절차가 필요합니다. 출처를 신뢰할 수 있는 경우에만 실행하세요.
 
 배포 ZIP은 Apple Silicon과 Intel Mac을 모두 지원하는 Universal Binary입니다.
 
@@ -76,9 +78,9 @@ xcodebuild \
 
 앱 샌드박스는 시스템 명령 실행을 위해 꺼져 있습니다. 현재 구성은 Mac App Store가 아닌 직접 배포를 대상으로 합니다.
 
-## Release 빌드
+## 무서명 Release 빌드
 
-Release 버전은 Xcode 프로젝트의 `MARKETING_VERSION`, ZIP 파일명, Git 태그를 함께 맞춥니다.
+Release 버전은 Xcode 프로젝트의 `MARKETING_VERSION`, ZIP 파일명, Git 태그를 함께 맞춥니다. 현재 GitHub Release에는 코드 서명을 적용하지 않습니다.
 
 ```bash
 xcodebuild \
@@ -92,9 +94,13 @@ xcodebuild \
 
 첫 공개 버전은 `1.0.0`, Git 태그는 `v1.0.0`입니다.
 
-외부 배포본은 일반 `Apple Development`가 아닌 `Developer ID Application` 인증서로 서명하고, `notarytool`로 공증한 뒤 게시하는 것을 권장합니다.
+생성된 `NoSleep.app`이 Apple Silicon과 Intel Mac을 모두 지원하는지 게시 전에 확인합니다.
 
-Apple Developer 계정 등록만으로 서명이 완료되는 것은 아닙니다. 빌드 Mac의 키체인에 개인 키가 포함된 `Developer ID Application` 인증서가 설치돼 있어야 하며, 공증용 자격 증명은 `notarytool store-credentials`를 사용해 키체인에 저장하는 방식을 권장합니다.
+```bash
+lipo -archs .build/release/Build/Products/Release/nosleep.app/Contents/MacOS/nosleep
+```
+
+출력에 `arm64 x86_64`가 모두 포함되어 있어야 합니다. 배포 ZIP 파일명은 `NoSleep-v1.0.0-universal-unsigned.zip`을 사용합니다.
 
 ## 라이선스
 
